@@ -1,0 +1,419 @@
+
+
+```{r}
+rm(list = ls())
+library(tidyverse)
+library(Seurat)
+library(ggplot2)
+library(Matrix)
+library(ggrepel)
+library(grid)
+library(gridExtra)
+library(ggpubr)
+library(reshape2)
+library(RColorBrewer)
+library(clusterProfiler)
+library(org.Hs.eg.db)
+library(dplyr)
+library(edgeR)
+library(limma)
+require(GOtest)
+require(msigdbi)
+```
+
+
+```{r}
+indir<-'C:/Users/zhaoy14/Documents/Macbook_onedrive/SLCfamily_bulk_DEGs/snRNA_MIT'
+```
+
+```{r}
+obj<-readRDS(paste0(indir,'/major_cell_type.normalized.PMI_age_sex_adjusted.RDS'))
+```
+
+```{r}
+metadata<-obj$targets
+```
+
+```{r}
+unique(metadata$Celltype)
+```
+
+
+```{r}
+##add my own group
+p<-metadata
+p$braaksc<-as.numeric(p$braaksc)
+p$B_score <- ifelse(p$braaksc == 0, "0", 
+                      ifelse(p$braaksc <= 2 & p$braaksc >0, "1", 
+                             ifelse(p$braaksc <= 4 & p$braaksc >2, "2",
+                                    ifelse(p$braaksc >= 5, "3", NA))))
+
+p$binary_braak_group <- ifelse(p$braaksc <=2, "NL", 
+                     ifelse(p$braaksc >2, "AD", NA))
+
+p$ceradsc<-as.numeric(p$ceradsc)
+p$binary_CERAD_group <- ifelse(p$ceradsc == 1, "AD", 
+                      ifelse(p$ceradsc == 2, "AD", 
+                             ifelse(p$ceradsc == 3, "NL",
+                                    ifelse(p$ceradsc == 4, "NL", NA))))
+
+p$cogdx_group <- ifelse(p$cogdx == 1, "NCI", 
+                      ifelse(p$cogdx == 2, "MCI", 
+                                    ifelse(p$cogdx == 4, "AD", NA)))
+
+
+p$dcfdx_lv_group <- ifelse(p$dcfdx_lv == 1, "NCI", 
+                      ifelse(p$dcfdx_lv == 2, "MCI", 
+                                    ifelse(p$dcfdx_lv == 4, "AD", NA)))
+
+p$braaksc<-as.character(p$braaksc)
+p$braaksc<-as.factor(p$braaksc)
+
+p$ceradsc<-as.character(p$ceradsc)
+p$ceradsc<-as.factor(p$ceradsc)
+```
+
+```{r}
+library(Biobase)
+library(limma)
+make_eSet = function(dataMatrix, phenotype=NULL, annotation=NULL){
+  dataMatrix = as.matrix(dataMatrix)
+  expSet = new("ExpressionSet", exprs = dataMatrix)
+  if(!is.null(phenotype)) phenoData(expSet) = new('AnnotatedDataFrame', data = phenotype[colnames(expSet), , drop=FALSE])
+  if(!is.null(annotation)) featureData(expSet) = new('AnnotatedDataFrame', data = annotation[rownames(expSet), , drop=FALSE])
+  stopifnot(validObject(expSet)) 
+  expSet
+}
+JTrend = function(y, x){
+  is.rm=is.na(y) | is.na(x) 
+  y=y[!is.rm]; x=x[!is.rm]
+  dat=split(y,as.ordered(x))
+  dat=dat[sapply(dat,length)>0]
+  M=length(dat)
+  if(M<3) stop('At least 3 groups are required\n')
+  nt=sapply(dat,function(a) length(a))
+  dat=unlist(dat)
+  cnt=c(0,cumsum(nt))
+  N=length(y)
+  J=sapply(1:(M-1),function(i){
+    sum(sapply(dat[(cnt[i]+1):cnt[i+1]],function(d) sum(dat[(cnt[i+1]+1):N]>d)))
+  })
+  J=sum(J)
+  eJ=(N*N-sum(nt*nt))/4
+  varJ=(N*N*(2*N+3)-sum(nt*nt*(2*nt+3)))/72
+  Z=(J-eJ)/sqrt(varJ)
+  p=2*pnorm(-abs(Z))
+  return(c(J=J,Z=Z,P.Value=p))
+}
+
+```
+
+
+```{r}
+#cogdx
+out_dir <-'C:/Users/zhaoy14/Documents/Macbook_onedrive/SLCfamily_bulk_DEGs/snRNA_MIT/DEG_cogdx'
+if(!file.exists(out_dir)) dir.create(out_dir, recursive = TRUE)
+
+#loop through cell types for cogdx_group
+library(limma)
+E <- obj$E                
+stopifnot(identical(colnames(E), rownames(p)))
+
+cell_types <- unique(p$Celltype)
+result_list <- list()
+
+for (ct in cell_types) {
+  message("Processing: ", ct)
+
+  cols_ct <- which(p$Celltype == ct)
+  E_ct <- E[, cols_ct, drop = FALSE]
+
+  p_ct <- p[colnames(E_ct), , drop = FALSE]
+
+  keep <- p_ct$cogdx_group %in% c("NCI","AD")
+  E_ct <- E_ct[, keep, drop = FALSE]
+  p_ct <- p_ct[keep, , drop = FALSE]
+
+  if (ncol(E_ct) < 2 || length(unique(p_ct$cogdx_group)) < 2) {
+    warning("Skipping ", ct, ": not enough AD/NCI samples.")
+    next
+  }
+
+  status <- factor(p_ct$cogdx_group, levels = c("NCI","AD"))
+  design <- model.matrix(~ 0 + status)
+  colnames(design) <- c("NCI","AD")
+
+  fit  <- lmFit(E_ct, design)
+  cont <- makeContrasts(AD - NCI, levels = design)
+  fit2 <- eBayes(contrasts.fit(fit, cont))
+
+  res <- topTable(fit2, coef = 1, n = Inf, adjust.method = "BH")
+  res$Symbol <- rownames(res)
+  rownames(res) <- NULL
+  res$Celltype <- ct
+  result_list[[ct]] <- res
+  # write.table(res, file.path(out_dir, paste0("DEG_", ct, "_AD_vs_NCI.tsv")),
+  #             sep = "\t", quote = FALSE, row.names = FALSE)
+}
+
+
+res_all <- do.call(rbind, result_list)
+res_all <- res_all[, c("Symbol", setdiff(colnames(res_all), "Symbol"))]
+res_all$AD_variable<-'cogdx_group'
+write.table(res_all, paste0(out_dir, "/cogdx_total_DEG.tsv"), quote = FALSE, sep = '\t', row.names = FALSE, col.names = TRUE)
+```
+
+```{r}
+#dcfdx
+out_dir <-'C:/Users/zhaoy14/Documents/Macbook_onedrive/SLCfamily_bulk_DEGs/snRNA_MIT/DEG_dcfdx'
+if(!file.exists(out_dir)) dir.create(out_dir, recursive = TRUE)
+
+library(limma)
+E <- obj$E                
+stopifnot(identical(colnames(E), rownames(p)))
+
+cell_types <- unique(p$Celltype)
+result_list <- list()
+
+for (ct in cell_types) {
+  message("Processing: ", ct)
+
+  cols_ct <- which(p$Celltype == ct)
+  E_ct <- E[, cols_ct, drop = FALSE]
+
+  p_ct <- p[colnames(E_ct), , drop = FALSE]
+
+  keep <- p_ct$dcfdx_lv_group %in% c("NCI","AD")
+  E_ct <- E_ct[, keep, drop = FALSE]
+  p_ct <- p_ct[keep, , drop = FALSE]
+
+  if (ncol(E_ct) < 2 || length(unique(p_ct$dcfdx_lv_group)) < 2) {
+    warning("Skipping ", ct, ": not enough AD/NCI samples.")
+    next
+  }
+
+  status <- factor(p_ct$dcfdx_lv_group, levels = c("NCI","AD"))
+  design <- model.matrix(~ 0 + status)
+  colnames(design) <- c("NCI","AD")
+
+  fit  <- lmFit(E_ct, design)
+  cont <- makeContrasts(AD - NCI, levels = design)
+  fit2 <- eBayes(contrasts.fit(fit, cont))
+
+  res <- topTable(fit2, coef = 1, n = Inf, adjust.method = "BH")
+  res$Symbol <- rownames(res)
+  rownames(res) <- NULL
+  res$Celltype <- ct
+
+  result_list[[ct]] <- res
+  # write.table(res, file.path(out_dir, paste0("DEG_", ct, "_AD_vs_NCI.tsv")),
+  #             sep = "\t", quote = FALSE, row.names = FALSE)
+}
+
+
+res_all <- do.call(rbind, result_list)
+res_all <- res_all[, c("Symbol", setdiff(colnames(res_all), "Symbol"))]
+res_all$AD_variable<-'dcfdx_lv_group'
+write.table(res_all, paste0(out_dir, "/dcfdx_total_DEG.tsv"), quote = FALSE, sep = '\t', row.names = FALSE, col.names = TRUE)
+```
+
+```{r}
+library(limma)
+
+E <- obj$E
+stopifnot(identical(colnames(E), rownames(p)))  
+
+cell_types <- unique(p$Celltype)
+result_list <- list()
+
+for (ct in cell_types) {
+  message("Processing: ", ct)
+
+  idx_ct <- which(p$Celltype == ct)
+  E_ct   <- E[, idx_ct, drop = FALSE]
+  p_ct   <- p[colnames(E_ct), , drop = FALSE]
+
+  keep_bin <- p_ct$binary_braak_group %in% c("NL","AD")
+  if (sum(keep_bin) >= 2 && length(unique(na.omit(p_ct$binary_braak_group))) >= 2) {
+    E_bin <- E_ct[, keep_bin, drop = FALSE]
+    p_bin <- p_ct[keep_bin, , drop = FALSE]
+
+    grp_bin <- factor(p_bin$binary_braak_group, levels = c("NL","AD"))
+    design_bin <- model.matrix(~ 0 + grp_bin)
+    colnames(design_bin) <- c("NL","AD")
+
+    fit_bin  <- lmFit(E_bin, design_bin)
+    cont_bin <- makeContrasts(AD - NL, levels = design_bin)
+    fit_bin2 <- eBayes(contrasts.fit(fit_bin, cont_bin))
+
+    res_bin <- topTable(fit_bin2, coef = 1, n = Inf, adjust.method = "BH")
+    res_bin$Symbol   <- rownames(res_bin)
+    rownames(res_bin) <- NULL
+    res_bin$Celltype <- ct
+    res_bin$Contrast <- "AD_vs_NL_binary_braak"
+
+    result_list[[paste0(ct, "__AD_vs_NL_binary")]] <- res_bin
+  } else {
+    warning("Skipping binary_braak_group for ", ct, " (insufficient NL/AD samples).")
+  }
+
+  grp_braak <- factor(p_ct$braaksc, levels = 0:6, ordered = TRUE)
+
+  keep_braak <- !is.na(grp_braak)
+  E_braak <- E_ct[, keep_braak, drop = FALSE]
+  grp_braak <- grp_braak[keep_braak]
+
+  present_lvls <- levels(grp_braak)[levels(grp_braak) %in% unique(grp_braak)]
+  if (!("0" %in% present_lvls) || length(present_lvls) < 2) {
+    warning("Skipping Braak pairwise for ", ct, " (need level 0 and >=1 other level).")
+    next
+  }
+
+  design_braak <- model.matrix(~ 0 + grp_braak)  
+  old_names <- colnames(design_braak)
+  new_names <- sub("^grp_braak", "B", old_names)
+  colnames(design_braak) <- new_names
+
+  ref_col <- "B0"
+  if (!(ref_col %in% colnames(design_braak))) {
+    warning("No B0 column in design for ", ct, " — skipping pairwise.")
+  } else {
+    nonzero_cols <- setdiff(colnames(design_braak), ref_col)
+    tbl <- table(grp_braak)
+    valid_nonzero <- paste0("B", names(tbl)[names(tbl) != "0" & tbl[names(tbl)] >= 2])
+
+    nonzero_cols <- intersect(nonzero_cols, valid_nonzero)
+    if (length(nonzero_cols) == 0) {
+      warning("No valid nonzero Braak levels with enough samples for ", ct)
+    } else {
+      fit_braak <- lmFit(E_braak, design_braak)
+
+      contr_strings <- paste(nonzero_cols, "-", ref_col)
+      cont_braak <- makeContrasts(contrasts = contr_strings, levels = design_braak)
+
+      fit_braak2 <- eBayes(contrasts.fit(fit_braak, cont_braak))
+
+      for (i in seq_along(contr_strings)) {
+        cn <- colnames(cont_braak)[i]  
+        res_i <- topTable(fit_braak2, coef = i, n = Inf, adjust.method = "BH")
+        res_i$Symbol   <- rownames(res_i)
+        rownames(res_i) <- NULL
+        res_i$Celltype <- ct
+        level_nonzero <- sub(" - B0$", "", cn)
+        label <- paste0("Braak", sub("^B", "", level_nonzero), "_vs_0")
+
+        res_i$Contrast <- label
+        result_list[[paste0(ct, "__", label)]] <- res_i
+      }
+    }
+  }
+}
+
+
+res_all <- do.call(rbind, result_list)
+res_all <- res_all[, c("Symbol", setdiff(colnames(res_all), "Symbol"))]
+out_dir <-'C:/Users/zhaoy14/Documents/Macbook_onedrive/SLCfamily_bulk_DEGs/snRNA_MIT/DEG_braak'
+if(!file.exists(out_dir)) dir.create(out_dir, recursive = TRUE)
+write.table(res_all, paste0(out_dir, "/braak_total_DEG.tsv"), quote = FALSE, sep = '\t', row.names = FALSE, col.names = TRUE)
+```
+
+```{r}
+library(limma)
+
+E <- obj$E
+stopifnot(identical(colnames(E), rownames(p)))  
+
+cell_types <- unique(p$Celltype)
+result_list <- list()
+
+for (ct in cell_types) {
+  message("Processing: ", ct)
+
+  idx_ct <- which(p$Celltype == ct)
+  E_ct   <- E[, idx_ct, drop = FALSE]
+  p_ct   <- p[colnames(E_ct), , drop = FALSE]
+
+  keep_bin <- p_ct$binary_CERAD_group %in% c("NL","AD")
+  if (sum(keep_bin) >= 2 && length(unique(na.omit(p_ct$binary_CERAD_group))) >= 2) {
+    E_bin <- E_ct[, keep_bin, drop = FALSE]
+    p_bin <- p_ct[keep_bin, , drop = FALSE]
+
+    grp_bin <- factor(p_bin$binary_CERAD_group, levels = c("NL","AD"))
+    design_bin <- model.matrix(~ 0 + grp_bin)
+    colnames(design_bin) <- c("NL","AD")
+
+    fit_bin  <- lmFit(E_bin, design_bin)
+    cont_bin <- makeContrasts(AD - NL, levels = design_bin)
+    fit_bin2 <- eBayes(contrasts.fit(fit_bin, cont_bin))
+
+    res_bin <- topTable(fit_bin2, coef = 1, n = Inf, adjust.method = "BH")
+    res_bin$Symbol   <- rownames(res_bin)
+    rownames(res_bin) <- NULL
+    res_bin$Celltype <- ct
+    res_bin$Contrast <- "AD_vs_NL_CERAD_binary"
+
+    result_list[[paste0(ct, "__AD_vs_NL_CERAD_binary")]] <- res_bin
+  } else {
+    warning("Skipping binary_CERAD_group for ", ct, " (insufficient NL/AD samples).")
+  }
+
+  grp_cerad <- factor(p_ct$ceradsc, levels = 1:4, ordered = TRUE)
+
+  keep_cerad <- !is.na(grp_cerad)
+  E_cerad <- E_ct[, keep_cerad, drop = FALSE]
+  grp_cerad <- grp_cerad[keep_cerad]
+
+  present_lvls <- levels(grp_cerad)[levels(grp_cerad) %in% unique(grp_cerad)]
+  if (!("4" %in% present_lvls) || length(present_lvls) < 2) {
+    warning("Skipping CERAD pairwise for ", ct, " (need level 4 and ≥1 other level).")
+    next
+  }
+
+  design_cerad <- model.matrix(~ 0 + grp_cerad)  
+  colnames(design_cerad) <- sub("^grp_cerad", "C", colnames(design_cerad))
+
+  ref_col <- "C4"  
+  if (!(ref_col %in% colnames(design_cerad))) {
+    warning("No C4 column in design for ", ct, " — skipping pairwise.")
+  } else {
+    tbl <- table(grp_cerad)
+    valid_nonref <- paste0("C", names(tbl)[names(tbl) != "4" & tbl[names(tbl)] >= 2])
+    nonref_cols <- intersect(setdiff(colnames(design_cerad), ref_col), valid_nonref)
+
+    if (length(nonref_cols) == 0) {
+      warning("No valid non-reference CERAD levels with enough samples for ", ct)
+    } else {
+      fit_cerad <- lmFit(E_cerad, design_cerad)
+
+      contr_strings <- paste(nonref_cols, "-", ref_col)
+      cont_cerad <- makeContrasts(contrasts = contr_strings, levels = design_cerad)
+
+      fit_cerad2 <- eBayes(contrasts.fit(fit_cerad, cont_cerad))
+
+      for (i in seq_along(contr_strings)) {
+        cn <- colnames(cont_cerad)[i] 
+        res_i <- topTable(fit_cerad2, coef = i, n = Inf, adjust.method = "BH")
+        res_i$Symbol   <- rownames(res_i)
+        rownames(res_i) <- NULL
+        res_i$Celltype <- ct
+
+        level_nonref <- sub(" - C4$", "", cn)     
+        label <- paste0("CERAD", sub("^C", "", level_nonref), "_vs_4")  
+
+        res_i$Contrast <- label
+        result_list[[paste0(ct, "__", label)]] <- res_i
+      }
+    }
+  }
+}
+
+res_all <- do.call(rbind, result_list)
+res_all <- res_all[, c("Symbol", setdiff(colnames(res_all), "Symbol"))]
+```
+
+```{r}
+out_dir <-'C:/Users/zhaoy14/Documents/Macbook_onedrive/SLCfamily_bulk_DEGs/snRNA_MIT/DEG_cerad'
+if(!file.exists(out_dir)) dir.create(out_dir, recursive = TRUE)
+write.table(res_all, paste0(out_dir, "/cerad_total_DEG.tsv"), quote = FALSE, sep = '\t', row.names = FALSE, col.names = TRUE)
+```
+

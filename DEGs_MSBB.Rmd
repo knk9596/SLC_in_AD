@@ -1,0 +1,407 @@
+
+```{r}
+rm(list = ls())
+library(tidyverse)
+library(ggplot2)
+library(Matrix)
+library(ggrepel)
+library(grid)
+library(gridExtra)
+library(ggpubr)
+library(reshape2)
+library(RColorBrewer)
+library(clusterProfiler)
+library(org.Hs.eg.db)
+library(dplyr)
+library(edgeR)
+library(limma)
+```
+
+```{r}
+library(edgeR)
+library(limma)
+require(GOtest)
+require(msigdbi)
+```
+
+
+```{r}
+#MSBB DLPFC region RNAseq data
+indir<-'C:/Users/zhaoy14/Documents/Macbook_onedrive/May_bulk_datasets/'
+obj<-readRDS(paste0(indir,'msbb.PMI_AOD_race_sex_RIN_exonicRate_rRnaRate_batch.RDS'))
+dim(obj)
+```
+
+```{r}
+dim(obj)
+##expression matrix
+x<-exprs(obj)
+y<-fData(obj)
+p<-pData(obj)
+universe<-unique(y$Symbol)
+```
+
+```{r}
+# output
+out_dir <-'C:/Users/zhaoy14/Documents/Macbook_onedrive/SLCfamily_bulk_DEGs/SLCfamily_bulk_DEGs/Total_results_update_Nov'
+if(!file.exists(out_dir)) dir.create(out_dir, recursive = TRUE)
+
+enrich_dir<-'C:/Users/zhaoy14/Documents/Macbook_onedrive/SLCfamily_bulk_DEGs/substrate_enrich_script/substrate_class/bulk/MSBB_update_Nov'
+if(!file.exists(enrich_dir)) dir.create(enrich_dir, recursive = TRUE)
+
+```
+
+```{r}
+###read SLC
+SLC_gene_path <- "C:/Users/zhaoy14/Documents/Macbook_onedrive/SLCfamily_bulk_DEGs/updated_SLC_list/SLC_substrate_classification.csv"
+
+SLC_gene<-read.csv(paste0(SLC_gene_path),header = FALSE)
+colnames(SLC_gene) <- c('Symbol','Substrate_class','classcolor','classorder')
+
+library(readxl)
+anno_dir<-'C:/Users/zhaoy14/Documents/Macbook_onedrive/SLCfamily_bulk_DEGs/updated_SLC_list/'
+anno<-read_excel(paste0(anno_dir,"Dataset EV2.xlsx"), sheet = 1)
+chemical_entity<-anno[,c('gene symbol','substrate name')]
+colnames(chemical_entity)<- c('Symbol','ChEBI_term')
+```
+
+```{r}
+# Read a text file
+data <- read.table('C:/Users/zhaoy14/Documents/PCA_Ana/organize_dec/AD_GWAS_list.Goate_2023.txt', header = FALSE, sep = "\t", stringsAsFactors = FALSE)
+```
+
+```{r}
+###update CDR
+library(dplyr)
+p$CDR_group <- ifelse(p$CDR == 0, "NL", 
+                   ifelse(p$CDR == 0.5, "MCI", 
+                          ifelse(p$CDR >= 1, "AD", NA)))
+sum(is.na(p$CDR_group))
+###update bbscore group
+p$binary_braak_group <- ifelse(p$bbscore <=2, "NL", 
+                     ifelse(p$bbscore >2, "AD", NA))
+
+sum(is.na(p$binary_braak_group)) 
+####plauqe mean group
+p$plaque_group <- ifelse(p$PlaqueMean == 0, "normal", 
+                      ifelse(p$PlaqueMean <= 6 & p$PlaqueMean >0, "mild", 
+                             ifelse(p$PlaqueMean <= 12 & p$PlaqueMean >6, "medium",
+                                    ifelse(p$PlaqueMean >= 12, "severe", NA))))
+sum(is.na(p$plaque_group))
+
+####binary CERAD group
+p$binary_CERAD_group <- ifelse(p$CERAD == 'NL', "NL", 
+                      ifelse(p$CERAD == 'possAD', "AD", 
+                             ifelse(p$CERAD =='probAD', "AD",
+                                    ifelse(p$CERAD =='defAD', "AD", NA))))
+sum(is.na(p$CERAD_group))
+###test if NA in those groups
+```
+```{r}
+p <- p[p$CDR_group != "MCI", ]
+unique_p <- p[!duplicated(p$SynapseId), ]
+length(unique(p$SynapseId))
+```
+
+
+```{r}
+unique_p <- p[!duplicated(p$SynapseId), ]
+sex_counts <- table(unique_p$SEX)
+sex_counts
+```
+
+```{r}
+# Convert AgeAtDeath to numeric
+unique_p$age_cal <- as.numeric(unique_p$AOD)
+
+# Calculate mean and standard deviation
+mean_age <- mean(unique_p$age_cal, na.rm = TRUE)
+sd_age <- sd(unique_p$age_cal, na.rm = TRUE)
+
+# Display the results
+mean_age
+sd_age
+```
+
+
+```{r}
+###define the design of MSBB:
+p$regionCERAD <- paste(p$Region, p$CERAD, sep = "_")
+p$regionCERAD_group <- paste(p$Region, p$binary_CERAD_group, sep = "_")
+
+p$regionCDR <- paste(p$Region, p$CDR_group, sep = "_")
+
+p$regionPlaque <- paste(p$Region, p$plaque_group, sep = "_")
+pData(obj)<-p
+```
+
+
+```{r}
+obj$CDR_group <- as.factor(obj$CDR_group) 
+
+result_list <- list()
+
+regions <- unique(p$Region)
+
+for (region in regions) {
+  
+  region_indices <- which(p$Region == region)
+  obj_region <- obj[, region_indices]
+  p_region <- p[region_indices, ]
+  
+  # Filter to keep only 'AD' and 'NCI' 
+  valid_dx <- c("AD","NL")
+  dx_indices <- which(p_region$CDR_group %in% valid_dx)
+  obj_region <- obj_region[, dx_indices]
+  p_region <- p_region[dx_indices, ]
+  
+  Group <- factor(p_region$CDR_group, levels = unique(p_region$CDR_group))
+  design <- model.matrix(~0 + Group)
+  print(colnames(design))
+  
+  # lmFit
+  fit <- lmFit(obj_region, design)
+  results_df <- data.frame()
+  
+  # Pairwise comparisons: AD vs NCI
+  comparisons <- list("AD_vs_NL" = c("AD", "NL"))
+  
+  for (comp_name in names(comparisons)) {
+    levels <- comparisons[[comp_name]]
+    contrast <- paste0("Group", levels[1], " - ", "Group", levels[2])
+    print(contrast)
+    
+    # Create the contrast matrix
+    contrast.matrix <- makeContrasts(contrasts = contrast, levels = design)
+    
+    # Apply contrast to fit
+    fit2 <- contrasts.fit(fit, contrast.matrix)
+    
+    # Apply eBayes
+    fit2 <- eBayes(fit2)
+    
+    # Get topTable
+    top.table <- topTable(fit2, sort.by = "P", n = Inf)
+    
+    # Add columns for context
+    top.table$Contrast <- comp_name
+    top.table$brain_region <- region
+    top.table$AD_variable <- "CDR_group"
+    
+    # Bind the result to results_df
+    results_df <- rbind(results_df, top.table)
+  }
+  
+  # Store the result in the list and save to file
+  result_list[[paste("MSBB", region, "CDR_group", sep = "_")]] <- results_df
+  write.table(results_df, paste0(out_dir, "/MSBB_", region, "_CDR_group_total_DEG.tsv"), 
+              quote = FALSE, sep = '\t', row.names = FALSE, col.names = TRUE)
+}
+```
+
+
+```{r}
+obj$plaque_group<-as.factor(obj$plaque_group)
+obj$binary_braak_group<-as.factor(obj$binary_braak_group)
+variables <- list(CERAD = p$CERAD,
+                  binary_CERAD_group=p$binary_CERAD_group,
+                  plaque_group = p$plaque_group,
+                  binary_braak_group = p$binary_braak_group)
+# Initialize a list to store the significant results for each variable
+result_list_2 <- list()
+
+regions <- unique(p$Region)
+
+for (region in regions) {
+
+  region_indices <- which(p$Region == region)
+  obj_region <- obj[, region_indices]
+  p_region <- p[region_indices, ]
+  
+  # Loop through each variable in the variables list
+  for (var_name in names(variables)) {
+    var_values <- p_region[[var_name]]
+    
+    # Subset the ExpressionSet object to keep only non-NA values for the current variable
+    non_na_indices <- !is.na(var_values)
+    obj_subset <- obj_region[, non_na_indices]
+    p_subset <- p_region[non_na_indices, ]
+    print(dim(p_subset))
+
+    # Define the groups based on the current variable
+    Group <- factor(p_subset[[var_name]], levels=unique(p_subset[[var_name]]))
+    design <- model.matrix(~0 + Group)
+    print(colnames(design)) 
+    
+    # lmFit
+    fit <- lmFit(obj_subset, design)
+    results_df <- data.frame()
+    regions_var <- unique(p_subset[[var_name]])
+    
+    # Pair-wise comparisons
+    if (var_name == "CERAD") {
+      contrast_levels <- c("possAD", "probAD", "defAD")
+      base_level <- "NL"
+    } else if (var_name == "plaque_group") {
+      contrast_levels <- c("mild", "medium", "severe")
+      base_level <- "normal"
+    } else if (var_name == "binary_braak_group") {
+      contrast_levels <- c("AD")
+      base_level <- "NL"
+    } else if (var_name == "binary_CERAD_group") {
+      contrast_levels <- c("AD")
+      base_level <- "NL"
+    }
+    
+    for (level in contrast_levels) {
+      contrast <- paste0("Group",level, " - ","Group", base_level)
+      contrast.matrix <- makeContrasts(contrasts = contrast, levels = design)
+      
+      # Apply contrast to fit
+      fit2 <- contrasts.fit(fit, contrast.matrix)
+      
+      # Apply eBayes
+      fit2 <- eBayes(fit2)
+      
+       # Get topTable
+      top.table <- topTable(fit2, sort.by = "P", n = Inf) # n=Inf to get more
+    
+      # Merge additional columns from anno to top.table
+      merged_table <- top.table
+     
+      # Add a column for the contrast used
+      merged_table$Contrast <- contrast
+      
+      merged_table$brain_region <- region
+      merged_table$AD_variable <- var_name
+      
+      # Bind the result to the results_df
+      results_df <- rbind(results_df, merged_table)
+    }
+    
+    # Save the significant results in the list with the variable name as the key
+    result_list_2[[paste('MSBB_',region, var_name, sep = "_")]] <- results_df
+    write.table(results_df, paste0(out_dir, "/MSBB_", region, "_", var_name, "_total_DEG.tsv"), quote = FALSE, sep = '\t', row.names = FALSE, col.names = TRUE)
+  }
+}
+
+```
+
+
+```{r}
+read1 <- function(clu0){
+  clu0 = clu0%>% mutate(Direction = ifelse(logFC>0,"up","down"))%>% arrange(desc(adj.P.Val))
+  #clu0 = clu0 %>% filter(abs(avg_log2FC)>log2(1.2))
+  #clu0 = clu0 %>% filter(adj.P.Val < 0.05)
+}
+
+combined_list <- c(result_list, result_list_2)
+sig_list <- lapply(combined_list, read1)
+```
+
+```{r}
+result1=NULL
+
+for (i in seq_along(sig_list)){
+  
+  df <- sig_list[[i]]
+  for (contr in unique(df$Contrast)){
+
+      # Filter to current contrast
+      contrast_df <- df[df$Contrast == contr, ]
+
+        universe <- unique(contrast_df$Symbol)
+        
+          if(sum(contrast_df$adj.P.Val < 0.05 & abs(contrast_df$logFC) >= log2(1.2)) > 0){
+            
+            contrast_df<- contrast_df[contrast_df$adj.P.Val < 0.05 & abs(contrast_df$logFC) >= log2(1.2),] 
+            
+            print(paste0(format(nrow(contrast_df), big.mark = ","), " AD-associated sig DEGs"))
+            
+            if(min(table(contrast_df$Direction)) > 1){
+              SLC_gene_filter <- chemical_entity[chemical_entity$Symbol %in% universe,] #this one is for ChEBI_term
+              #SLC_gene_filter <- substrate_entity[substrate_entity$HGNC_symbol %in% universe,]
+#this one is for Substrate_class            
+              fit_hyper <- GOtest(x = contrast_df[, c("Symbol","Direction")], go = SLC_gene_filter, query.population = universe, background = "query",
+                                  name.x = 'Direction', name.go = "ChEBI_term", method = "hypergeometric",adj="BH")
+              
+              if(sum(fit_hyper$P.adj < 0.05) > 0){
+                
+                fit_hyper <- fit_hyper[fit_hyper$P.adj < 0.05,]
+                
+                if(!inherits(fit_hyper, 'try-error') && nrow(fit_hyper) > 0) {
+
+                  new_rows <- data.frame(fit_hyper,Contrast = contr, regions = unique(contrast_df$brain_region),AD_trait=unique(contrast_df$AD_variable))
+
+                  if(is.null(result1)) {
+                    result1 <- new_rows
+                  } else {
+                    # Otherwise, append new_rows to result1
+                    result1 <- rbind(result1, new_rows)
+                  }
+                }
+                
+              write.csv(new_rows, paste0(enrich_dir, "/ChEBI_term", contr,".",unique(contrast_df$brain_region),".",unique(contrast_df$AD_variable), ".SLCGene_substrate.csv"))
+            }
+          }
+        }
+      }
+}
+
+write.table(result1, file = paste0(enrich_dir,'/MSBB_ChEBI_term_total_enrichment_DEG_SLC.tsv'), row.names = FALSE, quote = FALSE, col.names = TRUE, sep = '\t')
+
+```
+
+
+```{r}
+enrich_cp_dir<-'C:/Users/zhaoy14/Documents/Macbook_onedrive/SLCfamily_bulk_DEGs/substrate_enrich_script/msigdb/bulk/MSBB_update_Nov'
+if(!file.exists(enrich_cp_dir)) dir.create(enrich_cp_dir, recursive = TRUE)
+
+result1=NULL
+
+for (i in seq_along(sig_list)){
+  
+  df <- sig_list[[i]]
+  for (contr in unique(df$Contrast)){
+
+      contrast_df <- df[df$Contrast == contr, ]
+      contrast_df<-contrast_df[contrast_df$Symbol %in% unique(SLC_gene$HGNC_symbol),]
+
+        universe <- unique(contrast_df$Symbol)
+        
+          if(sum(contrast_df$adj.P.Val < 0.05 & abs(contrast_df$logFC) >= log2(1.2)) > 0){
+            
+            contrast_df<- contrast_df[contrast_df$adj.P.Val < 0.05 & abs(contrast_df$logFC) >= log2(1.2),] 
+            
+            print(paste0(format(nrow(contrast_df), big.mark = ","), " AD-associated sig SLCs"))
+            
+            if(min(table(contrast_df$Direction)) > 1){
+              SLC_gene_filter <- chemical_entity[chemical_entity$HGNC_symbol %in% universe,] #this one is for ChEBI_term
+              #SLC_gene_filter <- substrate_entity[substrate_entity$HGNC_symbol %in% universe,]
+              fit_hyper <- msigdb.gsea(x = contrast_df[, c("Symbol", "Direction")], query.population = universe, genesets = c('c2.cp'), background = 'query', name.x = 'combination')
+              
+              if(sum(fit_hyper$P.adj < 0.05) > 0){
+                
+                fit_hyper <- fit_hyper[fit_hyper$P.adj < 0.05,]
+                
+                if(!inherits(fit_hyper, 'try-error') && nrow(fit_hyper) > 0) {
+
+                  new_rows <- data.frame(fit_hyper,Contrast = contr, regions = unique(contrast_df$brain_region),AD_trait=unique(contrast_df$AD_variable))
+
+                  if(is.null(result1)) {
+                    result1 <- new_rows
+                  } else {
+
+                    result1 <- rbind(result1, new_rows)
+                  }
+                }
+                
+              write.csv(new_rows, paste0(enrich_cp_dir, "/onlySLC_msigdb", contr,".",unique(contrast_df$brain_region),".",unique(contrast_df$AD_variable), ".SLCGene_substrate.csv"))
+            }
+          }
+        }
+      }
+}
+
+write.table(result1, file = paste0(enrich_cp_dir,'/onlySLC_MSBB_msigdb_total_enrichment_DEG_SLC.tsv'), row.names = FALSE, quote = FALSE, col.names = TRUE, sep = '\t')
+```
