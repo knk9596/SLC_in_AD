@@ -23,6 +23,11 @@ all_DEGs <- read.delim("/sc/arion/projects/zhangb03a/zhaoy14/pseudobulk/total_ge
 
 ####read the substrate info
 library(readxl)
+anno_dir<-'/sc/arion/projects/zhangb03a/zhaoy14'
+anno<-read_excel(paste0(anno_dir,"/Dataset EV2.xlsx"), sheet = 1)
+chemical_entity<-anno[,c('gene symbol','substrate name')]
+colnames(chemical_entity)<- c('HGNC_symbol','ChEBI_term')
+
 anno_dir<-'/sc/arion/projects/zhangb03a/zhaoy14/SLC_substrate_classification.csv'
 SLC_gene<-read.csv(paste0(anno_dir),header = FALSE)
 colnames(SLC_gene) <- c('Symbol','Substrate_class','classcolor','classorder')
@@ -110,4 +115,5 @@ for(i in 1:length(cluster)){
   } else {
     print("no significant DEGs for this cluster")
   }
+
 }
