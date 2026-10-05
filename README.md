@@ -1,4 +1,4 @@
-# SLC_in_AD
+# Multiomics_SLC_AD
 This Github page contains codes used in Dysregulation of human solute carrier superfamily in Alzheimer’s disease.
 
 Differential expression analysis and enrichment analysis of bulk-RNA seq in three AD cohorts (DEGs_MSBB.Rmd, DEGs_ROSMAP.Rmd,DEGs_Mayo.Rmd).
